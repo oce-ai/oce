@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Sequence
 
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oce.domain.services.search import SearchHit
@@ -102,19 +102,25 @@ class SymbolSearchStore:
         if allowed_blob_names:
             stmt = stmt.where(SymbolOccurrenceModel.blob_name.in_(allowed_blob_names))
 
-        stmt = stmt.limit(max(top_k * 20, top_k))
+        kind_priority = case(
+            (SymbolOccurrenceModel.kind == "endpoint", 0),
+            (SymbolOccurrenceModel.kind == "definition", 1),
+            else_=2,
+        )
+        stmt = stmt.order_by(kind_priority).limit(max(top_k * 20, top_k))
 
         result = await session.execute(stmt)
         rows = result.all()
 
         # 构建 SearchHit 并排序
         hits = []
-        seen_hashes = set()
+        seen_locations = set()
 
         for content_hash, identifier, kind, blob_name, path, content, start_line, end_line in rows:
-            if content_hash in seen_hashes:
+            location_key = (content_hash, blob_name, start_line, end_line)
+            if location_key in seen_locations:
                 continue
-            seen_hashes.add(content_hash)
+            seen_locations.add(location_key)
 
             # 按 kind 分配分数
             score = self._score_by_kind(kind)
